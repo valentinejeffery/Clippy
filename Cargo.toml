@@ -1,0 +1,29 @@
+[package]
+name = "personal-clippy"
+version = "0.1.0"
+edition = "2021"
+description = "A lightweight, pure-Rust reboot of classic Microsoft Clippy"
+
+[dependencies]
+arboard = "3"
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
+eframe = "0.31"
+rand = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
