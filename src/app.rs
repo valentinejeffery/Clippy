@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 const EXPANDED_SIZE: [f32; 2] = [365.0, 505.0];
 const COLLAPSED_SIZE: [f32; 2] = [150.0, 175.0];
 
-const PARCHMENT_BG: Color32 = Color32::from_rgb(255, 252, 225);
-const PARCHMENT_HEADER: Color32 = Color32::from_rgb(244, 236, 192);
-const PARCHMENT_BORDER: Color32 = Color32::from_rgb(74, 66, 40);
-const INK_DARK: Color32 = Color32::from_rgb(38, 34, 22);
-const INK_MUTED: Color32 = Color32::from_rgb(108, 98, 68);
-const CLIPPY_BLUE: Color32 = Color32::from_rgb(28, 78, 178);
+const PARCHMENT_BG: Color32 = Color32::from_rgb(255, 255, 204);
+const PARCHMENT_HEADER: Color32 = Color32::from_rgb(240, 234, 174);
+const PARCHMENT_HOVER: Color32 = Color32::from_rgb(235, 228, 166);
+const PARCHMENT_BORDER: Color32 = Color32::from_rgb(58, 53, 32);
+const INK_DARK: Color32 = Color32::from_rgb(32, 29, 18);
+const INK_MUTED: Color32 = Color32::from_rgb(104, 95, 64);
+const CLIPPY_BLUE: Color32 = Color32::from_rgb(20, 72, 176);
 
 struct ActiveTimer {
     title: String,
@@ -113,6 +114,7 @@ impl ClippyApp {
         self.bubble = bubble;
         self.active_tab = BubbleTab::Assistant;
         self.set_mood(new_mood, Some(Duration::from_secs(8)));
+        self.character.trigger_pop();
         self.set_bubble_open(ctx, true);
     }
 
@@ -504,60 +506,61 @@ impl ClippyApp {
             });
 
         let response = bubble_frame.show(ui, |ui| {
-            ui.set_min_width(332.0);
-            ui.set_max_width(332.0);
-            ui.set_min_height(318.0);
-            ui.set_max_height(318.0);
+            ui.set_min_width(328.0);
+            ui.set_max_width(328.0);
+            ui.set_min_height(312.0);
+            ui.set_max_height(312.0);
 
-            // Draggable header bar
-            let header_res = ui
-                .horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("📎 Personal Clippy")
-                            .strong()
-                            .size(13.0)
-                            .color(INK_DARK),
-                    );
-                    if let Some(timer) = &self.active_timer {
-                        let rem = timer.remaining_secs.ceil().max(0.0) as u64;
-                        ui.label(
-                            egui::RichText::new(format!("⏱ {}", format_duration(rem)))
-                                .size(11.5)
-                                .strong()
-                                .color(Color32::from_rgb(42, 126, 72)),
-                        );
+            // Header bar: left drag handle + right action buttons (NO overlapping hitboxes!)
+            ui.horizontal(|ui| {
+                let drag_width = (ui.available_width() - 58.0).max(120.0);
+                let (drag_rect, drag_resp) =
+                    ui.allocate_exact_size(Vec2::new(drag_width, 22.0), Sense::drag());
+
+                // Paint title + live timer inside the non-overlapping drag handle
+                let mut header_text = "📎 Personal Clippy".to_string();
+                if let Some(timer) = &self.active_timer {
+                    let rem = timer.remaining_secs.ceil().max(0.0) as u64;
+                    header_text.push_str(&format!("   ⏱ {}", format_duration(rem)));
+                }
+                ui.painter().text(
+                    drag_rect.left_center() + Vec2::new(2.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    header_text,
+                    egui::FontId::proportional(13.0),
+                    INK_DARK,
+                );
+
+                if drag_resp.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if drag_resp.dragged_by(egui::PointerButton::Primary)
+                    && ui.input(|i| i.pointer.delta().length() > 1.0)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
+                // Right-side buttons: completely separate from drag_rect
+                let sleep_icon = if self.sleeping_manual { "☀" } else { "🌙" };
+                let sleep_btn = ui
+                    .add(egui::Button::new(egui::RichText::new(sleep_icon).size(12.0)).min_size(Vec2::new(24.0, 22.0)))
+                    .on_hover_text("Toggle Do Not Disturb / Sleep")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if sleep_btn.clicked() {
+                    self.sleeping_manual = !self.sleeping_manual;
+                    if self.sleeping_manual {
+                        self.set_bubble_open(ctx, false);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("Collapse to Clippy")
-                            .clicked()
-                        {
-                            self.set_bubble_open(ctx, false);
-                        }
-                        let sleep_icon = if self.sleeping_manual { "☀" } else { "🌙" };
-                        if ui
-                            .small_button(sleep_icon)
-                            .on_hover_text("Toggle Do Not Disturb / Sleep")
-                            .clicked()
-                        {
-                            self.sleeping_manual = !self.sleeping_manual;
-                            if self.sleeping_manual {
-                                self.set_bubble_open(ctx, false);
-                            }
-                        }
-                    });
-                })
-                .response;
+                }
 
-            let drag_sense = ui.interact(
-                header_res.rect,
-                ui.id().with("bubble_header_drag"),
-                Sense::drag(),
-            );
-            if drag_sense.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-            }
+                let close_btn = ui
+                    .add(egui::Button::new(egui::RichText::new("×").strong().size(13.0)).min_size(Vec2::new(24.0, 22.0)))
+                    .on_hover_text("Collapse to Clippy")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if close_btn.clicked() {
+                    self.set_bubble_open(ctx, false);
+                }
+            });
 
             // Tab bar
             ui.add_space(4.0);
@@ -587,7 +590,11 @@ impl ClippyApp {
                         Stroke::NONE
                     })
                     .corner_radius(CornerRadius::same(6));
-                    if ui.add(btn).clicked() {
+                    if ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         self.active_tab = tab;
                     }
                 }
@@ -626,8 +633,11 @@ impl ClippyApp {
         let mut pending_action = None;
 
         egui::ScrollArea::vertical()
-            .max_height(215.0)
+            .id_salt("assistant_scroll")
+            .min_scrolled_height(198.0)
+            .max_height(198.0)
             .show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.label(
                     egui::RichText::new(&self.bubble.title)
                         .strong()
@@ -674,10 +684,15 @@ impl ClippyApp {
                             .size(12.0)
                             .color(CLIPPY_BLUE),
                     )
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
+                    .fill(Color32::from_rgba_unmultiplied(240, 234, 174, 90))
+                    .stroke(Stroke::new(0.6_f32, Color32::from_rgba_unmultiplied(160, 148, 98, 120)))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(ui.available_width() - 4.0, 24.0))
                     .wrap();
-                    if ui.add(btn).clicked() {
+                    let resp = ui
+                        .add(btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.clicked() {
                         pending_action = Some(action.clone());
                     }
                 }
@@ -687,19 +702,22 @@ impl ClippyApp {
             self.execute_quick_action(ctx, action);
         }
 
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.horizontal(|ui| {
-                let resp = ui.add_sized(
-                    [268.0, 24.0],
-                    egui::TextEdit::singleline(&mut self.command_input)
-                        .hint_text("Type a command (help, timer 25m, calc 6*7)…"),
-                );
-                let submit = ui.button("Ask").clicked()
-                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-                if submit {
-                    self.submit_command(ctx);
-                }
-            });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let resp = ui.add_sized(
+                [264.0, 24.0],
+                egui::TextEdit::singleline(&mut self.command_input)
+                    .hint_text("Type a command (help, timer 25m, calc 6*7)…"),
+            );
+            let ask_clicked = ui
+                .add(egui::Button::new("Ask").min_size(Vec2::new(48.0, 24.0)))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked();
+            let enter_pressed =
+                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ask_clicked || enter_pressed {
+                self.submit_command(ctx);
+            }
         });
     }
 
@@ -1077,7 +1095,7 @@ impl ClippyApp {
         let size = if self.bubble_open {
             Vec2::new(340.0, 145.0)
         } else {
-            Vec2::new(136.0, 156.0)
+            Vec2::new(132.0, 156.0)
         };
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
 
@@ -1092,7 +1110,15 @@ impl ClippyApp {
         };
         self.character.draw(ui, char_rect, mood, focus_prog);
 
-        if response.drag_started() {
+        let drag_dist = ui.input(|i| {
+            i.pointer
+                .press_origin()
+                .zip(i.pointer.interact_pos())
+                .map(|(a, b)| a.distance(b))
+                .unwrap_or(0.0)
+        });
+
+        if response.dragged_by(egui::PointerButton::Primary) && drag_dist > 4.0 {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         } else if response.clicked() {
             if self.sleeping_manual {
@@ -1100,6 +1126,7 @@ impl ClippyApp {
             }
             if !self.bubble_open {
                 self.set_bubble_open(ctx, true);
+                self.character.trigger_pop();
             } else {
                 let quip = random_quip(self.state.personality);
                 self.show_bubble(ctx, quip);
@@ -1163,15 +1190,13 @@ impl eframe::App for ClippyApp {
         self.character.update(dt, mood);
 
         egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::same(6)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(8, 6)))
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    if self.bubble_open {
-                        self.draw_speech_bubble(ui, ctx);
-                        ui.add_space(10.0);
-                    }
-                    self.draw_clippy_area(ui, ctx);
-                });
+                if self.bubble_open {
+                    self.draw_speech_bubble(ui, ctx);
+                    ui.add_space(12.0);
+                }
+                self.draw_clippy_area(ui, ctx);
             });
 
         // Smooth 30fps animation cadence while keeping CPU usage tiny
@@ -1185,13 +1210,15 @@ impl eframe::App for ClippyApp {
 
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::light();
-    visuals.window_fill = Color32::TRANSPARENT;
+    // Keep popups / context menus / tooltips opaque parchment; CentralPanel uses Frame::NONE for transparency
+    visuals.window_fill = PARCHMENT_BG;
+    visuals.window_stroke = Stroke::new(1.2_f32, PARCHMENT_BORDER);
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.fg_stroke.color = INK_DARK;
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(248, 242, 206);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(246, 240, 190);
     visuals.widgets.inactive.fg_stroke.color = INK_DARK;
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(238, 229, 178);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(228, 217, 158);
-    visuals.extreme_bg_color = Color32::from_rgb(255, 254, 242);
+    visuals.widgets.hovered.bg_fill = PARCHMENT_HOVER;
+    visuals.widgets.active.bg_fill = Color32::from_rgb(224, 214, 148);
+    visuals.extreme_bg_color = Color32::from_rgb(255, 255, 238);
     ctx.set_visuals(visuals);
 }

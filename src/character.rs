@@ -13,6 +13,15 @@ pub enum ClippyMood {
     Curious,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleFidget {
+    None,
+    LookAround,
+    EyebrowWave,
+    SpringStretch,
+    TapGlass,
+}
+
 #[derive(Debug, Clone)]
 struct ConfettiParticle {
     x: f32,
@@ -29,9 +38,17 @@ pub struct ClippyCharacter {
     blink_timer: f32,
     blink_duration: f32,
     next_blink_in: f32,
+    double_blink_queued: bool,
     eye_offset: Vec2,
     confetti: Vec<ConfettiParticle>,
     last_mood: ClippyMood,
+
+    // Classic Clippit animation compilation-inspired motion state
+    pop_timer: f32,
+    fidget: IdleFidget,
+    fidget_timer: f32,
+    next_fidget_in: f32,
+    fidget_counter: usize,
 }
 
 impl Default for ClippyCharacter {
@@ -39,17 +56,29 @@ impl Default for ClippyCharacter {
         Self {
             time: 0.0,
             blink_timer: 0.0,
-            blink_duration: 0.14,
-            next_blink_in: 3.2,
+            blink_duration: 0.13,
+            next_blink_in: 2.8,
+            double_blink_queued: false,
             eye_offset: Vec2::ZERO,
             confetti: Vec::new(),
             last_mood: ClippyMood::Idle,
+            pop_timer: 0.45,
+            fidget: IdleFidget::None,
+            fidget_timer: 0.0,
+            next_fidget_in: 6.0,
+            fidget_counter: 0,
         }
     }
 }
 
 impl ClippyCharacter {
+    /// Triggers a classic spring-pop attention bounce (like Clippit popping up to speak).
+    pub fn trigger_pop(&mut self) {
+        self.pop_timer = 0.42;
+    }
+
     pub fn trigger_confetti(&mut self) {
+        self.trigger_pop();
         let palette = [
             Color32::from_rgb(245, 86, 86),
             Color32::from_rgb(255, 204, 51),
@@ -78,21 +107,72 @@ impl ClippyCharacter {
         let dt = dt.clamp(0.0, 0.05);
         self.time += dt;
 
-        if mood == ClippyMood::Celebrating && self.last_mood != ClippyMood::Celebrating {
-            self.trigger_confetti();
+        if mood != self.last_mood {
+            if mood == ClippyMood::Celebrating {
+                self.trigger_confetti();
+            } else if mood != ClippyMood::Sleeping {
+                self.trigger_pop();
+            }
+            self.fidget = IdleFidget::None;
+            self.fidget_timer = 0.0;
+            self.last_mood = mood;
         }
-        self.last_mood = mood;
 
-        // Blink state machine
+        if self.pop_timer > 0.0 {
+            self.pop_timer = (self.pop_timer - dt).max(0.0);
+        }
+
+        // Natural blink + occasional playful double-blink
         if mood != ClippyMood::Sleeping {
             self.next_blink_in -= dt;
             if self.next_blink_in <= 0.0 {
                 self.blink_timer = self.blink_duration;
-                self.next_blink_in = 3.0 + ((self.time * 1.73).sin().abs() * 2.8);
+                if self.double_blink_queued {
+                    self.double_blink_queued = false;
+                    self.next_blink_in = 3.2 + ((self.time * 1.73).sin().abs() * 2.8);
+                } else if ((self.time * 10.0) as u32).is_multiple_of(3) {
+                    self.double_blink_queued = true;
+                    self.next_blink_in = 0.24;
+                } else {
+                    self.next_blink_in = 3.0 + ((self.time * 1.73).sin().abs() * 2.8);
+                }
             }
             if self.blink_timer > 0.0 {
                 self.blink_timer = (self.blink_timer - dt).max(0.0);
             }
+        }
+
+        // Classic Office Assistant idle fidgets (look around, eyebrow wave, spring stretch, tap glass)
+        if mood == ClippyMood::Idle {
+            if self.fidget != IdleFidget::None {
+                self.fidget_timer -= dt;
+                if self.fidget_timer <= 0.0 {
+                    self.fidget = IdleFidget::None;
+                    self.next_fidget_in = 6.5 + ((self.time * 1.37).cos().abs() * 5.0);
+                }
+            } else {
+                self.next_fidget_in -= dt;
+                if self.next_fidget_in <= 0.0 {
+                    let cycle = [
+                        IdleFidget::LookAround,
+                        IdleFidget::EyebrowWave,
+                        IdleFidget::SpringStretch,
+                        IdleFidget::TapGlass,
+                    ];
+                    self.fidget = cycle[self.fidget_counter % cycle.len()];
+                    self.fidget_counter = self.fidget_counter.wrapping_add(1);
+                    self.fidget_timer = match self.fidget {
+                        IdleFidget::LookAround => 2.2,
+                        IdleFidget::EyebrowWave => 1.6,
+                        IdleFidget::SpringStretch => 1.2,
+                        IdleFidget::TapGlass => 1.5,
+                        IdleFidget::None => 0.0,
+                    };
+                }
+            }
+        } else {
+            self.fidget = IdleFidget::None;
+            self.fidget_timer = 0.0;
         }
 
         // Update confetti particles
@@ -115,23 +195,74 @@ impl ClippyCharacter {
     ) {
         let painter = ui.painter_at(rect);
         let center = rect.center() + Vec2::new(0.0, 4.0);
-        let scale = (rect.width().min(rect.height()) / 132.0).clamp(0.65, 1.45);
+        let base_scale = (rect.width().min(rect.height()) / 132.0).clamp(0.65, 1.45);
+
+        // Elastic spring-pop scale when Clippy speaks or reacts
+        let pop_s = if self.pop_timer > 0.0 {
+            let p = 1.0 - (self.pop_timer / 0.42);
+            (p * PI * 2.5).sin() * (1.0 - p) * 0.14
+        } else {
+            0.0
+        };
+
+        // Squash-and-stretch factors (x, y) for expressive classic Clippit wire elasticity
+        let (mut sx, mut sy) = (1.0 - pop_s * 0.6, 1.0 + pop_s);
+        let mut extra_bob = 0.0_f32;
+        let mut extra_tilt = 0.0_f32;
+        let mut tap_zoom = 1.0_f32;
+
+        match self.fidget {
+            IdleFidget::SpringStretch => {
+                let phase = (1.0 - (self.fidget_timer / 1.2)).clamp(0.0, 1.0);
+                let wave = (phase * TAU * 1.5).sin() * (1.0 - phase * 0.35);
+                sx *= 1.0 - wave * 0.12;
+                sy *= 1.0 + wave * 0.16;
+                extra_bob -= wave.max(0.0) * 6.0;
+            }
+            IdleFidget::TapGlass => {
+                let phase = (1.0 - (self.fidget_timer / 1.5)).clamp(0.0, 1.0);
+                // Two quick forward leans like knocking on the monitor glass
+                let tap = ((phase * PI * 4.0).sin().max(0.0)).powf(2.0);
+                tap_zoom = 1.0 + tap * 0.12;
+                extra_tilt -= tap * 0.09;
+            }
+            IdleFidget::LookAround => {
+                let phase = (1.0 - (self.fidget_timer / 2.2)).clamp(0.0, 1.0);
+                extra_tilt += (phase * TAU).sin() * 0.08;
+            }
+            IdleFidget::EyebrowWave | IdleFidget::None => {}
+        }
+
+        let scale = base_scale * tap_zoom;
 
         // Motion offsets per mood
-        let bob = match mood {
-            ClippyMood::Sleeping => (self.time * 1.2).sin() * 1.2,
-            ClippyMood::Celebrating => -((self.time * 9.0).sin().abs()) * 8.5,
-            ClippyMood::Alert => -((self.time * 5.0).sin().abs()) * 4.0,
-            _ => (self.time * 2.1).sin() * 2.2,
-        };
+        let bob = extra_bob
+            + match mood {
+                ClippyMood::Sleeping => {
+                    let breath = (self.time * 1.4).sin();
+                    sy *= 1.0 + breath * 0.035;
+                    sx *= 1.0 - breath * 0.025;
+                    breath * 1.2
+                }
+                ClippyMood::Celebrating => {
+                    let jump = (self.time * 9.0).sin().abs();
+                    sy *= 0.94 + jump * 0.14;
+                    sx *= 1.05 - jump * 0.10;
+                    -jump * 8.5
+                }
+                ClippyMood::Alert => -((self.time * 5.2).sin().abs()) * 4.2,
+                _ => (self.time * 2.1).sin() * 2.2,
+            };
+
         // Classic Clippit slight clockwise lean (~0.13 rad) matching reference
         let base_tilt = 0.13_f32;
         let tilt = base_tilt
+            + extra_tilt
             + match mood {
                 ClippyMood::Curious => 0.11 + (self.time * 1.8).sin() * 0.03,
-                ClippyMood::Celebrating => (self.time * 9.0).sin() * 0.13,
+                ClippyMood::Celebrating => (self.time * 9.0).sin() * 0.14,
                 ClippyMood::Thinking => -0.09,
-                ClippyMood::Sleeping => 0.07,
+                ClippyMood::Sleeping => 0.08 + (self.time * 0.9).sin() * 0.025,
                 _ => (self.time * 1.4).sin() * 0.02,
             };
 
@@ -139,18 +270,23 @@ impl ClippyCharacter {
 
         // Focus progress ring behind Clippy
         if let Some(progress) = focus_progress {
-            self.draw_focus_ring(&painter, center, 56.0 * scale, progress.clamp(0.0, 1.0));
+            self.draw_focus_ring(&painter, center, 56.0 * base_scale, progress.clamp(0.0, 1.0));
         }
 
         // 1. Classic curved yellow ruled notepad sheet underneath Clippy (per reference)
-        draw_yellow_notepad_sheet(&painter, center + Vec2::new(2.0 * scale, 18.0 * scale), scale);
+        draw_yellow_notepad_sheet(
+            &painter,
+            center + Vec2::new(2.0 * base_scale, 18.0 * base_scale),
+            base_scale,
+        );
 
-        // Build paperclip wire points in local space, then transform by scale + tilt
+        // Build paperclip wire points in local space, then transform by squash/stretch + tilt
         let local_points = build_paperclip_wire();
         let transform = |pt: Vec2| -> Pos2 {
+            let sp = Vec2::new(pt.x * sx, pt.y * sy);
             let (s, c) = tilt.sin_cos();
-            let rx = pt.x * c - pt.y * s;
-            let ry = pt.x * s + pt.y * c;
+            let rx = sp.x * c - sp.y * s;
+            let ry = sp.x * s + sp.y * c;
             origin + Vec2::new(rx, ry) * scale
         };
 
@@ -159,12 +295,12 @@ impl ClippyCharacter {
         // Soft cast shadow falling onto the yellow notepad sheet (down-right)
         let shadow_pts: Vec<Pos2> = world_pts
             .iter()
-            .map(|&p| p + Vec2::new(9.5 * scale, 7.0 * scale))
+            .map(|&p| p + Vec2::new(9.5 * base_scale, 7.0 * base_scale))
             .collect();
         painter.add(Shape::line(
             shadow_pts,
             Stroke::new(
-                8.8 * scale,
+                8.8 * base_scale,
                 Color32::from_rgba_unmultiplied(112, 108, 64, 52),
             ),
         ));
@@ -201,9 +337,15 @@ impl ClippyCharacter {
         let eye_rx = 12.2 * scale;
         let eye_ry = 10.6 * scale;
 
-        // Smooth cursor-tracking pupil offset
+        // Smooth cursor-tracking pupil offset (or LookAround fidget sweep)
         let target_offset = if mood == ClippyMood::Sleeping {
             Vec2::ZERO
+        } else if self.fidget == IdleFidget::LookAround {
+            let phase = (1.0 - (self.fidget_timer / 2.2)).clamp(0.0, 1.0);
+            Vec2::new(
+                (phase * TAU).sin() * 4.2 * scale,
+                -(phase * PI).sin() * 2.0 * scale,
+            )
         } else if let Some(pointer) = ui.ctx().pointer_latest_pos() {
             let mid_eyes = Pos2::new(
                 (left_eye.x + right_eye.x) * 0.5,
@@ -230,7 +372,6 @@ impl ClippyCharacter {
 
         for eye_pos in [left_eye, right_eye] {
             if eyes_closed {
-                // Soft closed lid over 3D sphere
                 painter.add(Shape::ellipse_filled(
                     eye_pos,
                     Vec2::new(eye_rx, eye_ry * 0.72),
@@ -270,7 +411,7 @@ impl ClippyCharacter {
                     Stroke::new(1.1 * scale, Color32::from_rgb(122, 126, 158)),
                 ));
 
-                // Large glossy black pupil (classic Clippit proportions)
+                // Large glossy black pupil
                 let pupil_pos = eye_pos + self.eye_offset;
                 painter.add(Shape::ellipse_filled(
                     pupil_pos,
@@ -293,6 +434,21 @@ impl ClippyCharacter {
 
         // 4. Tapered curved jet-black eyebrows (iconic Clippit look)
         self.draw_eyebrows(&painter, left_eye, right_eye, scale, mood);
+
+        // Tap-glass ripple ring when knocking on the screen
+        if self.fidget == IdleFidget::TapGlass {
+            let phase = (1.0 - (self.fidget_timer / 1.5)).clamp(0.0, 1.0);
+            let tap = (phase * PI * 4.0).sin().max(0.0);
+            if tap > 0.35 {
+                let r = (6.0 + (1.0 - tap) * 14.0) * scale;
+                let alpha = (tap * 140.0) as u8;
+                painter.circle_stroke(
+                    transform(Vec2::new(18.0, -2.0)),
+                    r,
+                    Stroke::new(1.4 * scale, Color32::from_rgba_unmultiplied(90, 102, 148, alpha)),
+                );
+            }
+        }
 
         // 5. Mood-specific accessories & effects
         match mood {
@@ -348,7 +504,7 @@ impl ClippyCharacter {
     ) {
         let brow_col = Color32::from_rgb(18, 20, 26);
 
-        let (l_lift, l_arch, r_lift, r_arch) = match mood {
+        let (mut l_lift, l_arch, mut r_lift, r_arch) = match mood {
             ClippyMood::Alert => (16.5, 5.5, 16.0, 5.5),
             ClippyMood::Thinking => (16.0, 5.0, 11.5, 1.5),
             ClippyMood::Curious => (17.5, 6.0, 12.5, 3.0),
@@ -359,7 +515,13 @@ impl ClippyCharacter {
             ClippyMood::Idle => (14.5, 4.2, 14.0, 4.2),
         };
 
-        // Helper for a tapered curved eyebrow (thick near inner bridge, tapering to outer tip)
+        // Classic Clippit alternating eyebrow wiggle fidget
+        if self.fidget == IdleFidget::EyebrowWave {
+            let phase = (1.0 - (self.fidget_timer / 1.6)).clamp(0.0, 1.0);
+            l_lift += (phase * TAU * 2.0).sin().max(0.0) * 3.8;
+            r_lift += ((phase * TAU * 2.0) - PI).sin().max(0.0) * 3.8;
+        }
+
         let draw_tapered_brow = |p0: Pos2, ctrl: Pos2, p2: Pos2, inner_at_end: bool| {
             let steps = 10usize;
             let mut prev = p0;
@@ -380,7 +542,6 @@ impl ClippyCharacter {
             }
         };
 
-        // Left eyebrow: outer-left tip -> arched middle -> thick inner-right end
         draw_tapered_brow(
             left_eye + Vec2::new(-11.0 * scale, (-l_lift + 3.0) * scale),
             left_eye + Vec2::new(-scale, (-l_lift - l_arch) * scale),
@@ -388,7 +549,6 @@ impl ClippyCharacter {
             true,
         );
 
-        // Right eyebrow: thick inner-left end -> arched middle -> outer-right tip
         draw_tapered_brow(
             right_eye + Vec2::new(-8.5 * scale, (-r_lift + 0.5) * scale),
             right_eye + Vec2::new(2.5 * scale, (-r_lift - r_arch) * scale),
@@ -528,17 +688,15 @@ impl ClippyCharacter {
 fn draw_yellow_notepad_sheet(painter: &egui::Painter, center: Pos2, scale: f32) {
     let p = |x: f32, y: f32| center + Vec2::new(x * scale, y * scale);
 
-    // Perspective sheet polygon (tilted diagonally with subtle curled right edge)
     let sheet = vec![
-        p(-42.0, 22.0),  // bottom-left
-        p(-18.0, -2.0),  // mid-left
-        p(8.0, -28.0),   // top-left
-        p(52.0, -16.0),  // top-right
-        p(36.0, 12.0),   // mid-right inward curl
-        p(22.0, 44.0),   // bottom-right
+        p(-42.0, 22.0),
+        p(-18.0, -2.0),
+        p(8.0, -28.0),
+        p(52.0, -16.0),
+        p(36.0, 12.0),
+        p(22.0, 44.0),
     ];
 
-    // Subtle soft drop shadow under sheet
     let shadow: Vec<Pos2> = sheet
         .iter()
         .map(|&pt| pt + Vec2::new(2.0 * scale, 3.0 * scale))
@@ -549,14 +707,12 @@ fn draw_yellow_notepad_sheet(painter: &egui::Painter, center: Pos2, scale: f32) 
         Stroke::NONE,
     ));
 
-    // Main yellow paper body
     painter.add(Shape::convex_polygon(
         sheet,
         Color32::from_rgb(232, 227, 154),
         Stroke::new(0.8 * scale, Color32::from_rgb(196, 190, 118)),
     ));
 
-    // Ruled horizontal lines across the tilted sheet
     let line_stroke = Stroke::new(0.9 * scale, Color32::from_rgba_unmultiplied(178, 174, 108, 170));
     for i in 1..=9 {
         let t = i as f32 / 10.0;
@@ -571,7 +727,6 @@ fn draw_yellow_notepad_sheet(painter: &egui::Painter, center: Pos2, scale: f32) 
         painter.line_segment([left, right], line_stroke);
     }
 
-    // Classic faint red/coral vertical margin line on left side of the notepad
     painter.line_segment(
         [p(16.0, -25.0), p(-31.0, 25.0)],
         Stroke::new(1.0 * scale, Color32::from_rgba_unmultiplied(208, 146, 118, 140)),
@@ -597,20 +752,13 @@ fn build_paperclip_wire() -> Vec<Vec2> {
         }
     };
 
-    // Inner-left short ascending tip -> descends to inner bottom U-loop
     pts.push(Vec2::new(-10.5, -2.0));
     pts.push(Vec2::new(-10.5, 16.0));
-    // Inner bottom U-turn
     push_arc(&mut pts, -0.5, 16.0, 10.0, 11.5, PI, 0.0, 16);
-    // Inner-right ascending leg up to top arch
     pts.push(Vec2::new(9.5, -26.0));
-    // Top large arch (right to left)
     push_arc(&mut pts, -4.0, -26.0, 13.5, 14.0, 0.0, -PI, 18);
-    // Outer-left long descending leg
     pts.push(Vec2::new(-17.5, 25.0));
-    // Outer bottom large U-turn
     push_arc(&mut pts, -1.5, 25.0, 16.0, 18.0, PI, 0.0, 20);
-    // Outer-right ascending leg ending with gentle outward flare
     pts.push(Vec2::new(14.5, 8.0));
     pts.push(Vec2::new(18.5, -1.0));
 
@@ -652,11 +800,9 @@ pub fn generate_window_icon() -> egui::IconData {
         }
     };
 
-    // Classic yellow notepad badge background
     draw_disc(&mut set_px, 32.0, 32.0, 30.0, [218, 212, 136, 255]);
     draw_disc(&mut set_px, 32.0, 32.0, 28.0, [238, 233, 166, 255]);
 
-    // Lavender-steel paperclip polyline rasterized onto 64x64 with classic tilt
     let wire = build_paperclip_wire();
     let tilt = 0.13_f32;
     let (s, c) = tilt.sin_cos();
@@ -683,7 +829,6 @@ pub fn generate_window_icon() -> egui::IconData {
         }
     }
 
-    // Oversized Clippit eyes on the icon
     for eye_local in [Vec2::new(-15.5, -18.5), Vec2::new(13.5, -12.5)] {
         let e = to_icon(eye_local);
         draw_disc(&mut set_px, e.x, e.y, 6.4, [156, 160, 192, 255]);
