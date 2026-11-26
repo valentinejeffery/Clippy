@@ -40,6 +40,13 @@ pub enum QuickAction {
     TriggerQuip {
         label: String,
     },
+    CheckUpdates {
+        label: String,
+    },
+    DownloadAndInstallUpdate {
+        label: String,
+        url: String,
+    },
     Dismiss {
         label: String,
     },
@@ -54,6 +61,8 @@ impl QuickAction {
             | Self::StartTimer { label, .. }
             | Self::OpenTab { label, .. }
             | Self::TriggerQuip { label }
+            | Self::CheckUpdates { label }
+            | Self::DownloadAndInstallUpdate { label, .. }
             | Self::Dismiss { label } => label,
         }
     }
@@ -126,6 +135,7 @@ pub enum CommandOutcome {
         reply: SpeechBubble,
     },
     ToggleSleep,
+    CheckForUpdates,
 }
 
 #[derive(Default)]
@@ -577,7 +587,7 @@ pub fn parse_command(raw: &str, personality: PersonalityMode) -> CommandOutcome 
                 "• remind 10m stretch & hydrate\n",
                 "• note buy coffee beans\n",
                 "• calc (1920 / 16) * 9\n",
-                "• uuid  |  time  |  joke  |  party  |  sleep"
+                "• uuid  |  time  |  joke  |  party  |  sleep  |  update"
             )
             .into(),
             mood: ClippyMood::Alert,
@@ -588,6 +598,16 @@ pub fn parse_command(raw: &str, personality: PersonalityMode) -> CommandOutcome 
             }],
             color_swatch: None,
         });
+    }
+
+    // `update` / `check updates`
+    if lower == "update"
+        || lower == "updates"
+        || lower == "check update"
+        || lower == "check updates"
+        || lower == "check for updates"
+    {
+        return CommandOutcome::CheckForUpdates;
     }
 
     // `pomodoro` / `pomo`

@@ -5,7 +5,7 @@
 !include "FileFunc.nsh"
 
 !define APP_NAME "Personal Clippy"
-!define APP_VERSION "0.1.0"
+!define APP_VERSION "0.2.0"
 !define PUBLISHER "valentinejeffery"
 !define APP_URL "https://github.com/valentinejeffery/Clippy"
 !define EXE_NAME "personal-clippy.exe"
@@ -21,7 +21,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 ; Windows File Properties / Version Info
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.2.0.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Installer"

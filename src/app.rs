@@ -5,9 +5,14 @@ use crate::brain::{
 use crate::character::{ClippyCharacter, ClippyMood};
 use crate::context::{play_notification_chime, ActiveWindowInfo, ContextEvent, ContextWatcher};
 use crate::storage::{AppState, NoteItem, PersonalityMode, ReminderItem};
+use crate::updater::{
+    check_for_updates_async, download_installer_async, launch_installer, UpdateEvent,
+    CURRENT_VERSION,
+};
 use chrono::Local;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 use std::collections::VecDeque;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const EXPANDED_SIZE: [f32; 2] = [365.0, 505.0];
@@ -33,6 +38,10 @@ pub struct ClippyApp {
     watcher: ContextWatcher,
     brain: ContextBrain,
     character: ClippyCharacter,
+
+    update_tx: mpsc::Sender<UpdateEvent>,
+    update_rx: mpsc::Receiver<UpdateEvent>,
+    update_busy: bool,
 
     bubble: SpeechBubble,
     bubble_open: bool,
@@ -67,6 +76,7 @@ impl ClippyApp {
             state.watch_windows,
             state.watch_clipboard,
         );
+        let (update_tx, update_rx) = mpsc::channel();
         let bubble = SpeechBubble::welcome(state.personality);
         let mood = bubble.mood;
         let now = Instant::now();
@@ -76,6 +86,9 @@ impl ClippyApp {
             watcher,
             brain: ContextBrain::default(),
             character: ClippyCharacter::default(),
+            update_tx,
+            update_rx,
+            update_busy: false,
             bubble,
             bubble_open: true,
             active_tab: BubbleTab::Assistant,
@@ -243,10 +256,55 @@ impl ClippyApp {
                 let quip = random_quip(self.state.personality);
                 self.show_bubble(ctx, quip);
             }
+            QuickAction::CheckUpdates { .. } => {
+                self.start_update_check(ctx);
+            }
+            QuickAction::DownloadAndInstallUpdate { url, .. } => {
+                self.start_update_download(ctx, url);
+            }
             QuickAction::Dismiss { .. } => {
                 self.set_bubble_open(ctx, false);
             }
         }
+    }
+
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.show_bubble(
+            ctx,
+            SpeechBubble {
+                title: "Checking for Updates…".into(),
+                body: format!(
+                    "Currently running Personal Clippy v{CURRENT_VERSION}. Checking GitHub for the latest release…"
+                ),
+                mood: ClippyMood::Thinking,
+                actions: vec![],
+                color_swatch: None,
+            },
+        );
+        check_for_updates_async(ctx.clone(), self.update_tx.clone());
+    }
+
+    fn start_update_download(&mut self, ctx: &egui::Context, url: String) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.show_bubble(
+            ctx,
+            SpeechBubble {
+                title: "Downloading Update…".into(),
+                body: "Fetching the latest Windows installer from GitHub. I'll launch Setup automatically once it's ready!"
+                    .into(),
+                mood: ClippyMood::Thinking,
+                actions: vec![],
+                color_swatch: None,
+            },
+        );
+        download_installer_async(ctx.clone(), url, self.update_tx.clone());
     }
 
     fn submit_command(&mut self, ctx: &egui::Context) {
@@ -294,11 +352,135 @@ impl ClippyApp {
                     );
                 }
             }
+            CommandOutcome::CheckForUpdates => {
+                self.start_update_check(ctx);
+            }
         }
     }
 
     fn poll_background_events(&mut self, ctx: &egui::Context, dt: f32) {
         let now = Instant::now();
+
+        // 0. Drain background updater events
+        while let Ok(ev) = self.update_rx.try_recv() {
+            self.update_busy = false;
+            match ev {
+                UpdateEvent::CheckFinished(Ok(info)) => {
+                    if info.is_newer {
+                        self.show_bubble(
+                            ctx,
+                            SpeechBubble {
+                                title: "Update Available!".into(),
+                                body: format!(
+                                    "A new version of Personal Clippy is ready on GitHub!\nCurrent: v{CURRENT_VERSION}  →  Latest: v{}",
+                                    info.latest_version
+                                ),
+                                mood: ClippyMood::Alert,
+                                actions: vec![
+                                    QuickAction::DownloadAndInstallUpdate {
+                                        label: format!(
+                                            "Download & Install v{}",
+                                            info.latest_version
+                                        ),
+                                        url: info.download_url,
+                                    },
+                                    QuickAction::Dismiss {
+                                        label: "Maybe later".into(),
+                                    },
+                                ],
+                                color_swatch: None,
+                            },
+                        );
+                    } else {
+                        self.show_bubble(
+                            ctx,
+                            SpeechBubble {
+                                title: "You're Up to Date!".into(),
+                                body: format!(
+                                    "Personal Clippy v{CURRENT_VERSION} matches the latest version on GitHub (v{}).",
+                                    info.latest_version
+                                ),
+                                mood: ClippyMood::Celebrating,
+                                actions: vec![
+                                    QuickAction::DownloadAndInstallUpdate {
+                                        label: "Reinstall latest from GitHub anyway".into(),
+                                        url: info.download_url,
+                                    },
+                                    QuickAction::Dismiss {
+                                        label: "Awesome, thanks!".into(),
+                                    },
+                                ],
+                                color_swatch: None,
+                            },
+                        );
+                    }
+                }
+                UpdateEvent::CheckFinished(Err(err)) => {
+                    self.show_bubble(
+                        ctx,
+                        SpeechBubble {
+                            title: "Update Check Failed".into(),
+                            body: format!("Couldn't check GitHub for updates:\n{err}"),
+                            mood: ClippyMood::Thinking,
+                            actions: vec![
+                                QuickAction::CheckUpdates {
+                                    label: "Try again".into(),
+                                },
+                                QuickAction::Dismiss {
+                                    label: "Dismiss".into(),
+                                },
+                            ],
+                            color_swatch: None,
+                        },
+                    );
+                }
+                UpdateEvent::DownloadFinished(Ok(installer_path)) => {
+                    self.state.save();
+                    match launch_installer(&installer_path) {
+                        Ok(()) => {
+                            // Close Clippy so NSIS Setup can cleanly replace personal-clippy.exe
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        Err(err) => {
+                            self.show_bubble(
+                                ctx,
+                                SpeechBubble {
+                                    title: "Couldn't Launch Installer".into(),
+                                    body: format!(
+                                        "{err}\nSaved to: {}",
+                                        installer_path.display()
+                                    ),
+                                    mood: ClippyMood::Thinking,
+                                    actions: vec![QuickAction::Dismiss {
+                                        label: "Dismiss".into(),
+                                    }],
+                                    color_swatch: None,
+                                },
+                            );
+                        }
+                    }
+                }
+                UpdateEvent::DownloadFinished(Err(err)) => {
+                    self.show_bubble(
+                        ctx,
+                        SpeechBubble {
+                            title: "Download Failed".into(),
+                            body: format!("Couldn't download the update:\n{err}"),
+                            mood: ClippyMood::Thinking,
+                            actions: vec![
+                                QuickAction::CheckUpdates {
+                                    label: "Check again".into(),
+                                },
+                                QuickAction::Dismiss {
+                                    label: "Dismiss".into(),
+                                },
+                            ],
+                            color_swatch: None,
+                        },
+                    );
+                }
+            }
+        }
 
         // 1. Drain ContextWatcher events
         while let Ok(event) = self.watcher.rx.try_recv() {
@@ -976,7 +1158,7 @@ impl ClippyApp {
         }
     }
 
-    fn draw_context_tab(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+    fn draw_context_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut settings_changed = false;
 
         // Active window info
@@ -1044,6 +1226,29 @@ impl ClippyApp {
             self.state.save();
         }
 
+        // Version & GitHub Updater row
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(format!("Version: v{CURRENT_VERSION}"))
+                    .size(11.5)
+                    .color(INK_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let lbl = if self.update_busy {
+                    "Checking…"
+                } else {
+                    "🔄 Check for Updates"
+                };
+                let btn = ui
+                    .add_enabled(!self.update_busy, egui::Button::new(lbl).small())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if btn.clicked() {
+                    self.start_update_check(ctx);
+                }
+            });
+        });
+
         ui.separator();
 
         // Session clipboard history
@@ -1057,7 +1262,7 @@ impl ClippyApp {
         let mut stash_item = None;
         egui::ScrollArea::vertical()
             .id_salt("clip_hist_scroll")
-            .max_height(100.0)
+            .max_height(78.0)
             .show(ui, |ui| {
                 if self.clipboard_history.is_empty() {
                     ui.label(
@@ -1164,6 +1369,10 @@ impl ClippyApp {
                 if self.sleeping_manual {
                     self.set_bubble_open(ctx, false);
                 }
+                ui.close_menu();
+            }
+            if ui.button("Check for Updates…").clicked() {
+                self.start_update_check(ctx);
                 ui.close_menu();
             }
             ui.separator();

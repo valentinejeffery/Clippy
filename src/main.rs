@@ -6,6 +6,7 @@ mod character;
 mod context;
 mod math_eval;
 mod storage;
+mod updater;
 
 use app::ClippyApp;
 use character::generate_window_icon;
